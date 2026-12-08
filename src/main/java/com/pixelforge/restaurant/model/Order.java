@@ -5,6 +5,7 @@ import com.pixelforge.restaurant.exception.InvalidQuantityException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 
 /**
@@ -104,15 +105,24 @@ public class Order {
     }
 
     /**
-     * Removes an item from the order by its menu item ID.
-     * If the item is not found, the order remains unchanged (no error thrown).
+     * Removes an item from the order by its menu item ID using an explicit Iterator.
+     *
+     * WHY Iterator.remove()?
+     * Calling items.remove(...) inside an enhanced for-each loop throws
+     * ConcurrentModificationException because the list structure changes
+     * while the implicit iterator is active. Using Iterator.remove() safely
+     * removes the element and keeps the iterator's internal cursor synchronized.
      *
      * @param menuItemId The ID of the MenuItem to remove from this order
      */
     public void removeItem(int menuItemId) {
-        // removeIf() is a List method that removes all elements matching a condition.
-        // The condition (lambda): remove the OrderItem if its menuItem's ID matches.
-        items.removeIf(item -> item.getMenuItem().getItemId() == menuItemId);
+        Iterator<OrderItem> iterator = items.iterator();
+        while (iterator.hasNext()) {
+            OrderItem current = iterator.next();
+            if (current.getMenuItem().getItemId() == menuItemId) {
+                iterator.remove(); // Safe structural modification during iteration
+            }
+        }
     }
 
     /**

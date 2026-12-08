@@ -86,8 +86,14 @@ public class ReceiptExporter {
     /** Directory where all receipt .txt files and CSV backups are stored */
     private static final String RECEIPTS_DIR = "receipts/";
 
+    /** Sub-directory for byte-stream archived receipt backups */
+    private static final String BACKUP_DIR = "receipts/backup/";
+
     /** CSV header for menu export */
     private static final String CSV_HEADER = "ItemID,Name,Category,Price";
+
+    /** CSV header for daily bills export */
+    private static final String BILLS_CSV_HEADER = "BillID,TableID,Subtotal,GST_5Percent,GrandTotal,BillTime";
 
     // ================================================================
     // METHOD 1: Export a Bill as a formatted .txt receipt
@@ -291,6 +297,223 @@ public class ReceiptExporter {
         }
 
         return importedItems;
+    }
+
+    // ================================================================
+    // METHOD 4: Export Daily Bills History to CSV (Character Stream)
+    // ================================================================
+
+    /**
+     * Exports a list of persisted Bill records to receipts/daily_bills.csv
+     * using FileWriter + BufferedWriter inside try-with-resources.
+     *
+     * @param bills List of Bill objects to export
+     */
+    public static void exportBillsToCSV(List<Bill> bills) {
+        File dir = new File(RECEIPTS_DIR);
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+
+        String fileName = RECEIPTS_DIR + "daily_bills.csv";
+        File file = new File(fileName);
+
+        try (BufferedWriter writer = new BufferedWriter(new FileWriter(file))) {
+            writer.write(BILLS_CSV_HEADER);
+            writer.newLine();
+
+            StringBuilder sb = new StringBuilder();
+            for (Bill bill : bills) {
+                sb.setLength(0);
+                sb.append(bill.getBillId())
+                  .append(",")
+                  .append(bill.getTableId())
+                  .append(",")
+                  .append(String.format("%.2f", bill.getSubtotal()))
+                  .append(",")
+                  .append(String.format("%.2f", bill.getGst()))
+                  .append(",")
+                  .append(String.format("%.2f", bill.getGrandTotal()))
+                  .append(",")
+                  .append(bill.getBillTime() != null ? bill.getBillTime().toString() : "N/A");
+                writer.write(sb.toString());
+                writer.newLine();
+            }
+
+            System.out.println("✔ Bills exported to CSV: " + fileName + " (" + bills.size() + " bills)");
+        } catch (IOException e) {
+            System.err.println("✘ Failed to export bills CSV: " + e.getMessage());
+        }
+    }
+
+    // ================================================================
+    // METHOD 5: Import Menu Items using BufferedReader + StreamTokenizer
+    // ================================================================
+
+    /**
+     * Reads and validates MenuItem records from a CSV file using
+     * BufferedReader combined with java.io.StreamTokenizer.
+     *
+     * Demonstrates StreamTokenizer token classification (TT_NUMBER, TT_WORD,
+     * quoted fields, and comma ordinary-character delimiters).
+     *
+     * @param filePath Path to the CSV file
+     * @return List of validated MenuItem objects parsed from the CSV
+     */
+    public static List<MenuItem> importMenuWithTokenizer(String filePath) {
+        List<MenuItem> importedItems = new ArrayList<>();
+        File file = new File(filePath);
+
+        if (!file.exists()) {
+            System.err.println("✘ File not found: " + filePath);
+            return importedItems;
+        }
+
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            String line;
+            boolean isHeader = true;
+
+            while ((line = reader.readLine()) != null) {
+                if (isHeader) {
+                    isHeader = false;
+                    continue;
+                }
+                if (line.trim().isEmpty()) {
+                    continue;
+                }
+
+                try {
+                    MenuItem item = parseLineWithStreamTokenizer(line);
+                    if (item != null) {
+                        importedItems.add(item);
+                    }
+                } catch (NumberFormatException | IOException e) {
+                    System.err.println("⚠ Skipping malformed CSV row via StreamTokenizer: [" + line + "]");
+                }
+            }
+
+            System.out.println("✔ Imported " + importedItems.size()
+                    + " validated menu item(s) using BufferedReader + StreamTokenizer.");
+
+        } catch (IOException e) {
+            System.err.println("✘ Error reading CSV with StreamTokenizer: " + e.getMessage());
+        }
+
+        return importedItems;
+    }
+
+    /**
+     * Tokenizes one CSV row using StreamTokenizer with custom syntax rules.
+     */
+    private static MenuItem parseLineWithStreamTokenizer(String line) throws IOException {
+        StreamTokenizer tokenizer = new StreamTokenizer(new StringReader(line));
+        tokenizer.resetSyntax();
+        tokenizer.wordChars('a', 'z');
+        tokenizer.wordChars('A', 'Z');
+        tokenizer.wordChars(' ', ' ');
+        tokenizer.wordChars('&', '&');
+        tokenizer.wordChars('-', '-');
+        tokenizer.wordChars('(', ')');
+        tokenizer.parseNumbers();       // Numeric columns arrive as TT_NUMBER
+        tokenizer.ordinaryChar(',');    // Comma splits CSV columns
+        tokenizer.quoteChar('"');       // Quoted strings arrive with ttype == '"'
+
+        List<String> columns = new ArrayList<>();
+        StringBuilder currentCell = new StringBuilder();
+
+        int token;
+        while ((token = tokenizer.nextToken()) != StreamTokenizer.TT_EOF) {
+            if (token == ',') {
+                columns.add(currentCell.toString().trim());
+                currentCell.setLength(0);
+            } else if (token == StreamTokenizer.TT_NUMBER) {
+                if (tokenizer.nval == Math.floor(tokenizer.nval)) {
+                    currentCell.append((long) tokenizer.nval);
+                } else {
+                    currentCell.append(tokenizer.nval);
+                }
+            } else if (token == StreamTokenizer.TT_WORD || token == '"') {
+                currentCell.append(tokenizer.sval);
+            }
+        }
+        columns.add(currentCell.toString().trim());
+
+        if (columns.size() < 4) {
+            return null;
+        }
+
+        int itemId = Integer.parseInt(columns.get(0));
+        String name = columns.get(1);
+        String category = columns.get(2);
+        double price = Double.parseDouble(columns.get(3));
+
+        if (name.isEmpty() || category.isEmpty() || price <= 0) {
+            return null;
+        }
+
+        return new MenuItem(itemId, name, category, price);
+    }
+
+    // ================================================================
+    // METHOD 6: Byte-Stream Backup (FileInputStream / FileOutputStream)
+    // ================================================================
+
+    /**
+     * Archives all generated .txt receipt files from receipts/ into receipts/backup/
+     * using raw Java byte streams (FileInputStream & FileOutputStream) inside
+     * try-with-resources.
+     *
+     * @return Number of receipt files backed up
+     */
+    public static int backupReceiptsWithByteStreams() {
+        File sourceDir = new File(RECEIPTS_DIR);
+        if (!sourceDir.exists() || !sourceDir.isDirectory()) {
+            System.out.println("  ℹ No receipts directory found to backup.");
+            return 0;
+        }
+
+        File backupDir = new File(BACKUP_DIR);
+        if (!backupDir.exists()) {
+            backupDir.mkdirs();
+        }
+
+        File[] receiptFiles = sourceDir.listFiles((dir, name) -> name.endsWith(".txt"));
+        if (receiptFiles == null || receiptFiles.length == 0) {
+            System.out.println("  ℹ No .txt receipt files found in receipts/ to archive.");
+            return 0;
+        }
+
+        int copiedCount = 0;
+        for (File srcFile : receiptFiles) {
+            File destFile = new File(backupDir, srcFile.getName());
+            if (copyFileUsingByteStreams(srcFile, destFile)) {
+                copiedCount++;
+            }
+        }
+
+        System.out.println("✔ Archived " + copiedCount + " receipt file(s) to "
+                + BACKUP_DIR + " using FileInputStream/FileOutputStream.");
+        return copiedCount;
+    }
+
+    /**
+     * Copies a single file byte-by-byte in 1 KB chunks using FileInputStream
+     * and FileOutputStream with automatic resource cleanup (try-with-resources).
+     */
+    private static boolean copyFileUsingByteStreams(File source, File destination) {
+        byte[] buffer = new byte[1024];
+        try (FileInputStream fis = new FileInputStream(source);
+             FileOutputStream fos = new FileOutputStream(destination)) {
+            int bytesRead;
+            while ((bytesRead = fis.read(buffer)) != -1) {
+                fos.write(buffer, 0, bytesRead);
+            }
+            return true;
+        } catch (IOException e) {
+            System.err.println("✘ Byte-stream backup failed for "
+                    + source.getName() + ": " + e.getMessage());
+            return false;
+        }
     }
 
     // ================================================================

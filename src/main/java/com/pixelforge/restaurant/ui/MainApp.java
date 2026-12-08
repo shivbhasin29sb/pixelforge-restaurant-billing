@@ -15,6 +15,7 @@ import com.pixelforge.restaurant.model.OrderItem;
 import com.pixelforge.restaurant.model.RestaurantTable;
 import com.pixelforge.restaurant.service.analytics.BillingAndAnalyticsService;
 import com.pixelforge.restaurant.service.table.TableAndOrderService;
+import com.pixelforge.restaurant.thread.KitchenOrderDispatcher;
 import com.pixelforge.restaurant.thread.TableTimerMonitor;
 import com.pixelforge.restaurant.util.CacheStore;
 import com.pixelforge.restaurant.util.ReceiptExporter;
@@ -22,7 +23,9 @@ import com.pixelforge.restaurant.util.ReceiptExporter;
 import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Scanner;
+import java.util.Set;
 
 /**
  * ╔══════════════════════════════════════════════════════════════════╗
@@ -102,8 +105,7 @@ public class MainApp {
 
         // ── Step 1: Test Database Connectivity ──────────────────────
         System.out.println("  Connecting to PixelForge database...");
-        try {
-            Connection testConn = DBConnection.getConnection();
+        try (Connection testConn = DBConnection.getConnection()) {
             if (testConn != null && !testConn.isClosed()) {
                 System.out.println("  ✔ Database connection established successfully!");
             }
@@ -132,10 +134,12 @@ public class MainApp {
         // sessionKey is an int counter incremented each time a bill is generated
         CacheStore<List<OrderItem>> sessionOrderItems = new CacheStore<>();
 
-        // ── Step 5: Start Background Thread ─────────────────────────
+        // ── Step 5: Start Background Threads ────────────────────────
         // TableTimerMonitor runs as a daemon thread watching occupied-table durations
+        // KitchenOrderDispatcher runs as a Producer-Consumer daemon thread
         TableTimerMonitor.startMonitoring();
-        System.out.println("  ✔ Table timer monitor started (background thread).");
+        KitchenOrderDispatcher.startDispatcher();
+        System.out.println("  ✔ Background daemon threads started (TableTimer + KitchenDispatcher).");
 
         // ── Step 6: Load Tables from DB into Service Memory ─────────
         try {
@@ -147,53 +151,59 @@ public class MainApp {
 
         printSeparator();
 
-        // ── Step 7: Scanner for all console input ───────────────────
+        // ── Step 7 & 8: Scanner & Main Menu Loop (try-with-resources + catch-finally) ──
         // Single Scanner instance created here and passed to all submenus
         // (Never create multiple Scanners on System.in — causes input issues)
-        Scanner scanner = new Scanner(System.in);
-
-        // ── Step 8: Main Menu Loop ───────────────────────────────────
+        // The finally block guarantees clean shutdown of daemon threads and DB.
         boolean running = true;
-        while (running) {
-            printSeparator();
-            System.out.println("         PixelForge Restaurant Management");
-            printSeparator();
-            System.out.println("  1. Menu Management");
-            System.out.println("  2. Table Management");
-            System.out.println("  3. Order Management");
-            System.out.println("  4. Billing & Checkout");
-            System.out.println("  5. Daily Sales Report");
-            System.out.println("  6. Export / Import (CSV & Receipts)");
-            System.out.println("  0. Exit");
-            printSeparator();
-            System.out.print("  Enter choice: ");
+        try (Scanner scanner = new Scanner(System.in)) {
+            while (running) {
+                printSeparator();
+                System.out.println("         SpiceCraft (PixelForge Restaurant System)");
+                printSeparator();
+                System.out.println("  1. Menu Management");
+                System.out.println("  2. Table Management");
+                System.out.println("  3. Order Management");
+                System.out.println("  4. Billing & Checkout");
+                System.out.println("  5. Daily Sales Report");
+                System.out.println("  6. Export / Import (CSV, Receipts & Backup)");
+                System.out.println("  7. Live Kitchen & Thread Monitor Status");
+                System.out.println("  0. Exit");
+                printSeparator();
+                System.out.print("  Enter choice: ");
 
-            try {
-                int choice = Integer.parseInt(scanner.nextLine().trim());
+                try {
+                    int choice = Integer.parseInt(scanner.nextLine().trim());
 
-                switch (choice) {
-                    case 1 -> showMenuManagement(scanner, menuDAO, tableService);
-                    case 2 -> showTableManagement(scanner, tableService);
-                    case 3 -> showOrderManagement(scanner, tableService, menuDAO);
-                    case 4 -> showBillingCheckout(scanner, tableService, analyticsService, billDAO, sessionOrderItems);
-                    case 5 -> showDailyReport(analyticsService, sessionOrderItems);
-                    case 6 -> showExportImport(scanner, menuDAO);
-                    case 0 -> {
-                        System.out.println("\n  Closing PixelForge Restaurant System...");
-                        System.out.println("  Thank you! Have a great day! 🙏");
-                        DBConnection.closeConnection();
-                        running = false; // Break out of the while loop
+                    switch (choice) {
+                        case 1 -> showMenuManagement(scanner, menuDAO, tableService);
+                        case 2 -> showTableManagement(scanner, tableService);
+                        case 3 -> showOrderManagement(scanner, tableService, menuDAO);
+                        case 4 -> showBillingCheckout(scanner, tableService, analyticsService, billDAO, sessionOrderItems);
+                        case 5 -> showDailyReport(analyticsService, sessionOrderItems);
+                        case 6 -> showExportImport(scanner, menuDAO, billDAO);
+                        case 7 -> showThreadAndKitchenStatus();
+                        case 0 -> {
+                            System.out.println("\n  Closing SpiceCraft Restaurant System...");
+                            System.out.println("  Thank you! Have a great day! 🙏");
+                            running = false; // Break out of the while loop; cleanup runs in finally
+                        }
+                        default -> System.out.println("  ⚠ Invalid choice. Please select 0–7.");
                     }
-                    default -> System.out.println("  ⚠ Invalid choice. Please select 0–6.");
+
+                } catch (NumberFormatException e) {
+                    // User typed letters or symbols instead of a number
+                    System.out.println("  ✘ Invalid input. Please enter a number (0–7).");
                 }
-
-            } catch (NumberFormatException e) {
-                // User typed letters or symbols instead of a number
-                System.out.println("  ✘ Invalid input. Please enter a number (0–6).");
             }
+        } catch (Exception fatalEx) {
+            System.err.println("  ✘ Unexpected application error: " + fatalEx.getMessage());
+        } finally {
+            // Guaranteed resource & daemon-thread lifecycle cleanup
+            KitchenOrderDispatcher.shutdown();
+            TableTimerMonitor.stopMonitoring();
+            DBConnection.closeConnection();
         }
-
-        scanner.close(); // Close scanner when application exits
     }
 
     // ================================================================
@@ -219,6 +229,7 @@ public class MainApp {
             System.out.println("  2. Add New Menu Item");
             System.out.println("  3. Update Menu Item");
             System.out.println("  4. Delete Menu Item");
+            System.out.println("  5. Sort Menu (ID / Price Low-High / High-Low) & Categories");
             System.out.println("  0. Back to Main Menu");
             printSeparator();
             System.out.print("  Enter choice: ");
@@ -233,21 +244,11 @@ public class MainApp {
                         if (items.isEmpty()) {
                             System.out.println("  ⚠ No menu items found in database.");
                         } else {
-                            printSeparator();
-                            System.out.printf("  %-6s %-28s %-16s %s%n",
-                                    "ID", "Name", "Category", "Price (₹)");
-                            printSeparator();
-                            // Sort by category for better readability
-                            items.stream()
-                                 .sorted((a, b) -> a.getCategory().compareToIgnoreCase(b.getCategory()))
-                                 .forEach(item -> System.out.printf(
-                                         "  %-6d %-28s %-16s %.2f%n",
-                                         item.getItemId(),
-                                         item.getName(),
-                                         item.getCategory(),
-                                         item.getPrice()));
-                            printSeparator();
-                            System.out.println("  Total Items: " + items.size());
+                            Set<String> sortedCats = ts.getUniqueSortedCategories();
+                            System.out.println("  Categories (TreeSet A-Z): " + String.join(", ", sortedCats));
+                            printMenuItemsTable(items);
+                            System.out.printf("  Catalog Sum (Wildcard): ₹%.2f%n",
+                                    CacheStore.sumMenuPrices(items));
                         }
                     }
 
@@ -351,9 +352,33 @@ public class MainApp {
                         }
                     }
 
+                    case 5 -> {
+                        // ── Sort Menu & View Unique Categories ──────
+                        System.out.println("  Select Sort Order:");
+                        System.out.println("    1. Natural Order by Item ID (Comparable<MenuItem>)");
+                        System.out.println("    2. Price Low-to-High (Comparator)");
+                        System.out.println("    3. Price High-to-Low (Comparator.reversed)");
+                        System.out.println("    4. Category & Name (Comparator)");
+                        System.out.print("  Sort choice: ");
+                        int sortChoice = Integer.parseInt(sc.nextLine().trim());
+                        List<MenuItem> sortedItems = switch (sortChoice) {
+                            case 1 -> ts.getMenuNaturalOrder();
+                            case 2 -> ts.getMenuSortedByPrice();
+                            case 3 -> ts.getMenuSortedByPriceDescending();
+                            case 4 -> ts.getMenuSortedByCategory();
+                            default -> {
+                                System.out.println("  ⚠ Invalid sort choice; showing natural order.");
+                                yield ts.getMenuNaturalOrder();
+                            }
+                        };
+                        System.out.println("  Sorted Categories (TreeSet)       : " + ts.getUniqueSortedCategories());
+                        System.out.println("  Order Categories (LinkedHashSet)  : " + ts.getUniqueCategoriesInOrder());
+                        printMenuItemsTable(sortedItems);
+                    }
+
                     case 0 -> back = true; // Return to main menu
 
-                    default -> System.out.println("  ⚠ Invalid choice. Enter 0–4.");
+                    default -> System.out.println("  ⚠ Invalid choice. Enter 0–5.");
                 }
 
             } catch (NumberFormatException e) {
@@ -392,10 +417,11 @@ public class MainApp {
             printSeparator();
             System.out.println("         Table Management");
             printSeparator();
-            System.out.println("  1. View All Tables");
+            System.out.println("  1. View All Tables & 2D Floor Grid");
             System.out.println("  2. Assign Table to Customer");
-            System.out.println("  3. View Waiting Queue");
+            System.out.println("  3. View Waiting Queue (VIP + Standard FIFO)");
             System.out.println("  4. Seat Next Customer from Queue");
+            System.out.println("  5. Add VIP Guest to Priority Waitlist");
             System.out.println("  0. Back to Main Menu");
             printSeparator();
             System.out.print("  Enter choice: ");
@@ -405,7 +431,18 @@ public class MainApp {
 
                 switch (choice) {
                     case 1 -> {
-                        // ── View All Tables ─────────────────────────
+                        // ── View 2D Dining Floor Grid & Tables ───────
+                        String[][] floorGrid = ts.getFloorGrid();
+                        printSeparator();
+                        System.out.println("  Dining Floor Layout (2 x 3 2D Array):");
+                        for (int r = 0; r < floorGrid.length; r++) {
+                            StringBuilder rowLine = new StringBuilder("    Row " + (r + 1) + ": ");
+                            for (int c = 0; c < floorGrid[r].length; c++) {
+                                rowLine.append(String.format("%-16s", floorGrid[r][c]));
+                            }
+                            System.out.println(rowLine);
+                        }
+
                         List<RestaurantTable> tables = ts.getAllTables();
                         printSeparator();
                         System.out.printf("  %-8s %-12s %-10s %s%n",
@@ -504,9 +541,23 @@ public class MainApp {
                         }
                     }
 
+                    case 5 -> {
+                        // ── Add VIP Guest to PriorityQueue ──────────
+                        System.out.print("  VIP Guest Name   : ");
+                        String vipName = sc.nextLine().trim();
+                        if (vipName.isEmpty()) {
+                            System.out.println("  ✘ Guest name cannot be empty.");
+                            break;
+                        }
+                        System.out.print("  VIP Tier (1=Platinum, 2=Gold): ");
+                        int tier = Integer.parseInt(sc.nextLine().trim());
+                        ts.addToVipWaitingQueue(vipName, tier);
+                        System.out.println("  ✔ " + vipName + " added to VIP PriorityQueue.");
+                    }
+
                     case 0 -> back = true;
 
-                    default -> System.out.println("  ⚠ Invalid choice. Enter 0–4.");
+                    default -> System.out.println("  ⚠ Invalid choice. Enter 0–5.");
                 }
 
             } catch (NumberFormatException e) {
@@ -585,18 +636,14 @@ public class MainApp {
                             System.out.print("  Enter Quantity: ");
                             int qty = Integer.parseInt(sc.nextLine().trim());
 
-                            // addItemToOrder() throws ItemNotFoundException if item doesn't exist
-                            //                   throws InvalidQuantityException if qty <= 0
+                            // addItemToOrder() throws TableNotAvailableException, ItemNotFoundException, InvalidQuantityException
                             ts.addItemToOrder(tableId, itemId, qty);
                             System.out.println("  ✔ Item added to order for Table " + tableId + ".");
 
                         } catch (NumberFormatException e) {
                             System.out.println("  ✘ Invalid input. Table ID, Item ID, and Qty must be numbers.");
-                        } catch (ItemNotFoundException e) {
-                            // Item ID not found in menu_items table
-                            System.out.println("  ✘ Error: " + e.getMessage());
-                        } catch (InvalidQuantityException e) {
-                            // Quantity was 0 or negative
+                        } catch (TableNotAvailableException | ItemNotFoundException | InvalidQuantityException e) {
+                            // MULTI-CATCH across all 3 custom checked exceptions
                             System.out.println("  ✘ Error: " + e.getMessage());
                         }
                     }
@@ -678,9 +725,23 @@ public class MainApp {
                         }
                     }
 
+                    case 5 -> {
+                        // ── Add VIP Guest to PriorityQueue ──────────
+                        System.out.print("  VIP Guest Name   : ");
+                        String vipName = sc.nextLine().trim();
+                        if (vipName.isEmpty()) {
+                            System.out.println("  ✘ Guest name cannot be empty.");
+                            break;
+                        }
+                        System.out.print("  VIP Tier (1=Platinum, 2=Gold): ");
+                        int tier = Integer.parseInt(sc.nextLine().trim());
+                        ts.addToVipWaitingQueue(vipName, tier);
+                        System.out.println("  ✔ " + vipName + " added to VIP PriorityQueue.");
+                    }
+
                     case 0 -> back = true;
 
-                    default -> System.out.println("  ⚠ Invalid choice. Enter 0–4.");
+                    default -> System.out.println("  ⚠ Invalid choice. Enter 0–5.");
                 }
 
             } catch (NumberFormatException e) {
@@ -814,10 +875,11 @@ public class MainApp {
                             // ── Step 7: Notify background thread ────────────
                             TableTimerMonitor.tableFreed(tableId); // Stop the timer for this table
 
-                            // ── Step 8: Clear in-memory order ───────────────
+                            // ── Step 8: Clear in-memory order & free table in cache/2D grid ──
                             // Store order items in session cache BEFORE clearing (for daily report)
                             sessionItems.put(sessionBillCounter++, new ArrayList<>(orderItems));
                             ts.clearOrder(tableId);
+                            ts.markTableAvailableInCache(tableId);
 
                             // ── Step 9: Offer to seat next waiting customer ──
                             String nextCustomer = ts.peekNextInQueue();
@@ -890,11 +952,24 @@ public class MainApp {
         }
 
         if (allItems.isEmpty()) {
-            System.out.println("  ℹ No bills generated in this session yet.");
-            System.out.println("  Complete at least one billing to see the report.");
+            System.out.println("  ℹ No bills generated in this current session yet.");
         } else {
-            // Delegate report printing to the analytics service
+            // Delegate session report printing to the analytics service
             as.printDailySalesReport(allItems);
+        }
+
+        // Persisted Bill History from DB sorted by Bill ID ascending (TreeMap<Integer, Bill>)
+        Map<Integer, Bill> billHistory = as.getSortedBillHistory();
+        if (!billHistory.isEmpty()) {
+            List<Double> grandTotals = new ArrayList<>();
+            System.out.println("\n  ── Persisted Bill History (TreeMap Sorted by Bill ID) ──");
+            for (Bill b : billHistory.values()) {
+                grandTotals.add(b.getGrandTotal());
+                System.out.printf("    Bill #%-4d | Table #%-2d | Subtotal: ₹%8.2f | GST: ₹%6.2f | Total: ₹%8.2f%n",
+                        b.getBillId(), b.getTableId(), b.getSubtotal(), b.getGst(), b.getGrandTotal());
+            }
+            System.out.printf("  Bounded-Generic Sum (CacheStore.sumAmounts): ₹%.2f%n",
+                    as.sumNumericTotals(grandTotals));
         }
 
         printSeparator();
@@ -906,23 +981,24 @@ public class MainApp {
 
     /**
      * Displays and handles the Export/Import submenu.
-     * Operations: export menu to CSV, import menu from CSV.
-     *
-     * File I/O is handled entirely by ReceiptExporter (util layer).
-     * MainApp only handles user input and passes data between layers.
+     * Operations: export menu CSV, import menu CSV (StreamTokenizer),
+     *             export bills CSV, byte-stream backup of receipts.
      *
      * @param sc      Shared Scanner
      * @param menuDAO MenuDAO for fetching menu items (export) and saving (import)
+     * @param billDAO BillDAO for fetching persisted bills (CSV export)
      */
-    private static void showExportImport(Scanner sc, MenuDAO menuDAO) {
+    private static void showExportImport(Scanner sc, MenuDAO menuDAO, BillDAO billDAO) {
         boolean back = false;
 
         while (!back) {
             printSeparator();
-            System.out.println("         Export / Import");
+            System.out.println("         Export / Import & Byte-Stream Backup");
             printSeparator();
             System.out.println("  1. Export Menu to CSV (receipts/menu_backup.csv)");
-            System.out.println("  2. Import Menu from CSV (enter file path)");
+            System.out.println("  2. Import Menu from CSV (BufferedReader + StreamTokenizer)");
+            System.out.println("  3. Export Bills History to CSV (receipts/daily_bills.csv)");
+            System.out.println("  4. Backup All Receipts to receipts/backup/ (Byte Streams)");
             System.out.println("  0. Back to Main Menu");
             printSeparator();
             System.out.print("  Enter choice: ");
@@ -942,7 +1018,7 @@ public class MainApp {
                     }
 
                     case 2 -> {
-                        // ── Import Menu from CSV ──────────────────────
+                        // ── Import Menu from CSV (StreamTokenizer) ────
                         System.out.print("  Enter CSV file path: ");
                         String filePath = sc.nextLine().trim();
 
@@ -951,7 +1027,7 @@ public class MainApp {
                             break;
                         }
 
-                        List<MenuItem> imported = ReceiptExporter.importMenuFromCSV(filePath);
+                        List<MenuItem> imported = ReceiptExporter.importMenuWithTokenizer(filePath);
 
                         if (imported.isEmpty()) {
                             System.out.println("  ⚠ No items imported (file empty or all lines were invalid).");
@@ -965,7 +1041,6 @@ public class MainApp {
                                 int errorCount = 0;
                                 for (MenuItem item : imported) {
                                     try {
-                                        // Insert as new item (ignore original itemId — DB auto-assigns)
                                         MenuItem toSave = new MenuItem(0, item.getName(),
                                                 item.getCategory(), item.getPrice());
                                         menuDAO.addMenuItem(toSave);
@@ -986,9 +1061,24 @@ public class MainApp {
                         }
                     }
 
+                    case 3 -> {
+                        // ── Export Bills History to CSV ───────────────
+                        List<Bill> bills = billDAO.getAllBills();
+                        if (bills.isEmpty()) {
+                            System.out.println("  ⚠ No bills found in database to export.");
+                        } else {
+                            ReceiptExporter.exportBillsToCSV(bills);
+                        }
+                    }
+
+                    case 4 -> {
+                        // ── Byte-Stream Receipt Archive ───────────────
+                        ReceiptExporter.backupReceiptsWithByteStreams();
+                    }
+
                     case 0 -> back = true;
 
-                    default -> System.out.println("  ⚠ Invalid choice. Enter 0–2.");
+                    default -> System.out.println("  ⚠ Invalid choice. Enter 0–4.");
                 }
 
             } catch (NumberFormatException e) {
@@ -1002,6 +1092,48 @@ public class MainApp {
                 sc.nextLine();
             }
         }
+    }
+
+    /**
+     * Displays live daemon thread states, priorities, lifecycle traces,
+     * and dispatched kitchen order tickets.
+     */
+    private static void showThreadAndKitchenStatus() {
+        printSeparator();
+        System.out.println("         Background Thread & Kitchen Queue Status");
+        printSeparator();
+        System.out.println("  " + TableTimerMonitor.getMonitorStatus());
+        System.out.println("  " + KitchenOrderDispatcher.getDispatcherSummary());
+        List<String> tickets = KitchenOrderDispatcher.getDispatchedLog();
+        if (tickets.isEmpty()) {
+            System.out.println("  ℹ No kitchen tickets dispatched in this session yet.");
+        } else {
+            System.out.println("  Recent Dispatched Kitchen Tickets:");
+            for (String ticket : tickets) {
+                System.out.println("    • " + ticket);
+            }
+        }
+        printSeparator();
+    }
+
+    /**
+     * Helper to format and display a list of MenuItems using StringBuilder.
+     */
+    private static void printMenuItemsTable(List<MenuItem> items) {
+        printSeparator();
+        System.out.printf("  %-6s %-28s %-16s %s%n", "ID", "Name", "Category", "Price (₹)");
+        printSeparator();
+        StringBuilder tableBuilder = new StringBuilder();
+        for (MenuItem item : items) {
+            tableBuilder.append(String.format("  %-6d %-28s %-16s %.2f%n",
+                    item.getItemId(),
+                    item.getName(),
+                    item.getCategory(),
+                    item.getPrice()));
+        }
+        System.out.print(tableBuilder);
+        printSeparator();
+        System.out.println("  Total Items: " + items.size());
     }
 
     // ================================================================

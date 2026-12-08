@@ -129,9 +129,15 @@ public class TableTimerMonitor {
 
     /**
      * The scheduled executor that runs checkTables() every 2 minutes.
-     * Stored as a field so we could potentially call executor.shutdown() later.
+     * Stored as a field so we can gracefully call shutdown() on exit.
      */
     private static ScheduledExecutorService executor;
+
+    /** volatile flag ensuring thread-safe shutdown visibility across threads */
+    private static volatile boolean monitoringActive = false;
+
+    /** Reference to the worker thread to inspect Thread.State and priority */
+    private static volatile Thread monitorWorkerThread;
 
     // =========================================================================
     // startMonitoring() - Launch the background monitoring service
@@ -164,14 +170,16 @@ public class TableTimerMonitor {
             // This means the JVM can exit even if this thread is still sleeping
             // between check intervals. Without this, the app would never close!
             thread.setDaemon(true);
-
-            thread.setName("TableTimerMonitor-Thread"); // Give it a descriptive name for debugging
+            thread.setPriority(Thread.MIN_PRIORITY + 1); // Low background priority
+            thread.setName("TableTimerMonitor-Thread");  // Descriptive name for debugging
+            monitorWorkerThread = thread;
             return thread;
         };
 
         // Create a ScheduledExecutorService with 1 thread, using our daemon factory
         // newSingleThreadScheduledExecutor() = one dedicated background thread
         executor = Executors.newSingleThreadScheduledExecutor(daemonThreadFactory);
+        monitoringActive = true;
 
         // Schedule checkTables() to run:
         //   - Initial delay: 60 seconds (don't check immediately on startup)
@@ -186,6 +194,40 @@ public class TableTimerMonitor {
 
         System.out.println("[TableTimerMonitor] Background monitoring started. " +
                            "Checking every 2 minutes for tables occupied > " + MAX_DINING_MINUTES + " minutes.");
+    }
+
+    /**
+     * Gracefully stops the background monitoring scheduler on application exit.
+     * Uses shutdown() and awaitTermination() with fallback shutdownNow().
+     */
+    public static void stopMonitoring() {
+        monitoringActive = false;
+        if (executor != null && !executor.isShutdown()) {
+            executor.shutdown();
+            try {
+                if (!executor.awaitTermination(2, TimeUnit.SECONDS)) {
+                    executor.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                executor.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
+            System.out.println("[TableTimerMonitor] Background monitoring stopped cleanly.");
+        }
+    }
+
+    /**
+     * Returns live thread state and tracked-table metrics for diagnostics/UI.
+     */
+    public static String getMonitorStatus() {
+        String state = (monitorWorkerThread != null)
+                ? monitorWorkerThread.getState().name()
+                : (monitoringActive ? "SCHEDULED" : "STOPPED");
+        int priority = (monitorWorkerThread != null) ? monitorWorkerThread.getPriority() : Thread.MIN_PRIORITY + 1;
+        return "TableTimerMonitor[active=" + monitoringActive
+                + ", threadState=" + state
+                + ", priority=" + priority
+                + ", trackedTables=" + occupiedSince.size() + "]";
     }
 
     // =========================================================================

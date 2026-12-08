@@ -4,12 +4,14 @@ import com.pixelforge.restaurant.model.Bill;
 import com.pixelforge.restaurant.model.Order;
 import com.pixelforge.restaurant.model.OrderItem;
 import com.pixelforge.restaurant.dao.BillDAO;
+import com.pixelforge.restaurant.util.CacheStore;
 
 import java.sql.SQLException;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -208,6 +210,38 @@ public class BillingAndAnalyticsService {
             System.err.println("[BillingAndAnalyticsService] Error fetching bill count: " + e.getMessage());
             return 0;
         }
+    }
+
+    /**
+     * Returns all persisted bills sorted by Bill ID ascending inside a TreeMap<Integer, Bill>.
+     *
+     * WHY TreeMap<Integer, Bill>?
+     * TreeMap stores keys in sorted Red-Black Tree order (billId ascending),
+     * making chronological/ID-based bill audits deterministic and O(log n).
+     *
+     * @return Sorted Map of billId -> Bill
+     */
+    public Map<Integer, Bill> getSortedBillHistory() {
+        Map<Integer, Bill> sortedBills = new TreeMap<>();
+        try {
+            for (Bill bill : billDAO.getAllBills()) {
+                sortedBills.put(bill.getBillId(), bill);
+            }
+        } catch (SQLException e) {
+            System.err.println("[BillingAndAnalyticsService] Error loading bill history: " + e.getMessage());
+        }
+        return sortedBills;
+    }
+
+    /**
+     * Uses CacheStore.sumAmounts (bounded generic <N extends Number>) to aggregate
+     * numeric bill totals safely.
+     *
+     * @param billAmounts List of Double/Integer/Number bill totals
+     * @return Aggregated revenue total
+     */
+    public <N extends Number> double sumNumericTotals(List<N> billAmounts) {
+        return CacheStore.sumAmounts(billAmounts);
     }
 
     /**

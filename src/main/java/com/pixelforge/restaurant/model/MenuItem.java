@@ -1,5 +1,7 @@
 package com.pixelforge.restaurant.model;
 
+import java.util.Objects;
+
 /**
  * ============================================================
  * MODEL CLASS: MenuItem
@@ -15,9 +17,13 @@ package com.pixelforge.restaurant.model;
  *   - Getters: methods to READ the value  (e.g., getName())
  *   - Setters: methods to WRITE the value (e.g., setName("Pasta"))
  * This gives us CONTROL over how data is read or changed.
+ *
+ * COMPARABLE INTERFACE (Natural Ordering):
+ * Implements Comparable<MenuItem> so Collections.sort(menuList)
+ * automatically sorts MenuItem objects by itemId ascending.
  * ============================================================
  */
-public class MenuItem {
+public class MenuItem implements Comparable<MenuItem> {
 
     // 'private' means only THIS class can directly access these variables.
     // This is ENCAPSULATION — hiding the internal state.
@@ -117,12 +123,39 @@ public class MenuItem {
     }
 
     // ============================================================
-    // toString()
-    // Every Java class inherits a default toString() from Object.
-    // We OVERRIDE it to provide a human-readable representation.
-    // This is called automatically when you print the object:
-    //   System.out.println(item);  → calls item.toString()
+    // COMPARABLE, EQUALS, HASHCODE & toString()
     // ============================================================
+
+    /**
+     * Defines the natural ordering of MenuItem objects by itemId ascending.
+     * Used automatically when calling Collections.sort(menuList) or TreeSet.
+     *
+     * @param other Another MenuItem to compare against
+     * @return negative if this.itemId < other.itemId, 0 if equal, positive otherwise
+     */
+    @Override
+    public int compareTo(MenuItem other) {
+        if (other == null) {
+            return 1;
+        }
+        return Integer.compare(this.itemId, other.itemId);
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) return true;
+        if (!(obj instanceof MenuItem)) return false;
+        MenuItem other = (MenuItem) obj;
+        return this.itemId == other.itemId
+                && Double.compare(this.price, other.price) == 0
+                && Objects.equals(this.name, other.name)
+                && Objects.equals(this.category, other.category);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(itemId, name, category, price);
+    }
 
     /**
      * Returns a formatted string like:

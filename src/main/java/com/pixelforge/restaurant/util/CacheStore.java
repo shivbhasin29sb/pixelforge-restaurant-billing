@@ -1,5 +1,7 @@
 package com.pixelforge.restaurant.util;
 
+import com.pixelforge.restaurant.model.MenuItem;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -155,6 +157,78 @@ public class CacheStore<T> {
      */
     public void clear() {
         store.clear();
+    }
+
+    // ============================================================
+    // BOUNDED GENERICS & WILDCARD UTILITY METHODS
+    // ============================================================
+
+    /**
+     * Bounded generic method: accepts any List whose element type N
+     * extends java.lang.Number (e.g., Double, Integer, Long, BigDecimal).
+     *
+     * Demonstrates UPPER BOUNDED TYPE PARAMETERS (<N extends Number>) for
+     * type-safe numeric aggregation without duplicating summation logic.
+     *
+     * @param <N>    Numeric type extending Number
+     * @param values List of numeric amounts to sum
+     * @return Sum of all elements as a double (0.0 if null or empty)
+     */
+    public static <N extends Number> double sumAmounts(List<N> values) {
+        if (values == null || values.isEmpty()) {
+            return 0.0;
+        }
+        double total = 0.0;
+        for (N value : values) {
+            if (value != null) {
+                total += value.doubleValue();
+            }
+        }
+        return total;
+    }
+
+    /**
+     * Wildcard reader method: accepts a List of MenuItem or any subtype
+     * of MenuItem (List<? extends MenuItem>) and sums their catalog prices.
+     *
+     * Demonstrates UPPER BOUNDED WILDCARDS (? extends T) following PECS
+     * (Producer Extends) — safe for reading MenuItem fields without allowing
+     * arbitrary writes into the caller's typed list.
+     *
+     * @param items Read-only producer list of MenuItem (or subclass) objects
+     * @return Combined catalog price of all items (0.0 if null or empty)
+     */
+    public static double sumMenuPrices(List<? extends MenuItem> items) {
+        if (items == null || items.isEmpty()) {
+            return 0.0;
+        }
+        double total = 0.0;
+        for (MenuItem item : items) {
+            if (item != null) {
+                total += item.getPrice();
+            }
+        }
+        return total;
+    }
+
+    /**
+     * Wildcard reader method returning formatted item labels from any
+     * MenuItem or subtype list.
+     *
+     * @param items List matching List<? extends MenuItem>
+     * @return Formatted labels suitable for UI summary display
+     */
+    public static List<String> formatMenuLabels(List<? extends MenuItem> items) {
+        List<String> labels = new ArrayList<>();
+        if (items == null) {
+            return labels;
+        }
+        for (MenuItem item : items) {
+            if (item != null) {
+                labels.add(item.toString());
+            }
+        }
+        return labels;
     }
 
     /**

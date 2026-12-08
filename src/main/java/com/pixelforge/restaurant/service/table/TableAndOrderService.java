@@ -9,17 +9,23 @@ import com.pixelforge.restaurant.model.MenuItem;
 import com.pixelforge.restaurant.model.Order;
 import com.pixelforge.restaurant.model.OrderItem;
 import com.pixelforge.restaurant.model.RestaurantTable;
+import com.pixelforge.restaurant.thread.KitchenOrderDispatcher;
 import com.pixelforge.restaurant.thread.TableTimerMonitor;
 import com.pixelforge.restaurant.util.CacheStore;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
-import java.util.Queue;
+import java.util.PriorityQueue;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 /**
@@ -87,13 +93,63 @@ public class TableAndOrderService {
      */
     private Map<Integer, RestaurantTable> tableCache;
 
+    private static final int FLOOR_ROWS = 2;
+    private static final int FLOOR_COLS = 3;
+
     /**
-     * Customer waiting queue.
-     * When all tables are occupied, new customers are added here.
-     * Uses FIFO ordering — first customer to wait gets served first.
-     * LinkedList implements the Queue interface efficiently.
+     * 2D Array representing the physical dining floor layout:
+     *   Row 0 -> Tables 1, 2, 3
+     *   Row 1 -> Tables 4, 5, 6
+     * Dynamically updated with "[T1: FREE]" or "[T2: OCCUPIED]".
      */
-    private Queue<String> waitingQueue;
+    private final String[][] floorGrid;
+
+    /**
+     * Customer waiting queue (FIFO Deque backed by LinkedList).
+     * When all tables are occupied, regular customers are added here.
+     */
+    private Deque<String> waitingQueue;
+
+    /**
+     * VIP priority waiting queue (PriorityQueue ordered by priority level,
+     * with arrival sequence tie-breaking for fairness among equal-priority VIPs).
+     */
+    private PriorityQueue<VipGuest> vipWaitlist;
+    private long vipArrivalCounter = 1L;
+
+    /**
+     * Static inner class representing a VIP guest in the PriorityQueue.
+     */
+    public static class VipGuest implements Comparable<VipGuest> {
+        private final String name;
+        private final int priorityLevel; // 1 = Highest VIP tier, 2 = Standard VIP
+        private final long arrivalOrder;
+
+        public VipGuest(String name, int priorityLevel, long arrivalOrder) {
+            this.name = name;
+            this.priorityLevel = priorityLevel;
+            this.arrivalOrder = arrivalOrder;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public int getPriorityLevel() {
+            return priorityLevel;
+        }
+
+        @Override
+        public int compareTo(VipGuest other) {
+            int cmp = Integer.compare(this.priorityLevel, other.priorityLevel);
+            return (cmp != 0) ? cmp : Long.compare(this.arrivalOrder, other.arrivalOrder);
+        }
+
+        @Override
+        public String toString() {
+            return "[VIP-P" + priorityLevel + "] " + name;
+        }
+    }
 
     /**
      * Active (in-progress) orders indexed by tableId.
@@ -130,8 +186,11 @@ public class TableAndOrderService {
         this.tableDAO     = tableDAO;
         this.menuDAO      = menuDAO;
         this.tableCache   = new HashMap<>();        // Fast O(1) table lookups
-        this.waitingQueue = new LinkedList<>();     // FIFO customer waitlist
+        this.waitingQueue = new LinkedList<>();     // FIFO Deque customer waitlist
+        this.vipWaitlist  = new PriorityQueue<>();  // VIP priority seating queue
         this.activeOrders = new CacheStore<>();     // Generic in-memory order cache
+        this.floorGrid    = new String[FLOOR_ROWS][FLOOR_COLS];
+        refreshFloorGrid();
     }
 
     // ----------------------------------------------------------------
@@ -162,6 +221,9 @@ public class TableAndOrderService {
                 tableCache.put(table.getTableId(), table);
             }
 
+            // 4. Synchronize 2D dining floor array
+            refreshFloorGrid();
+
             System.out.println("[TableAndOrderService] Loaded " + tableCache.size()
                 + " tables into cache.");
 
@@ -169,6 +231,56 @@ public class TableAndOrderService {
             System.err.println("[TableAndOrderService] ERROR loading tables: " + e.getMessage());
             e.printStackTrace();
         }
+    }
+
+    /**
+     * Rebuilds the 2 x 3 2D array (floorGrid) from the live tableCache.
+     * Row 0 represents Tables 1–3; Row 1 represents Tables 4–6.
+     */
+    public void refreshFloorGrid() {
+        for (int row = 0; row < FLOOR_ROWS; row++) {
+            for (int col = 0; col < FLOOR_COLS; col++) {
+                int tableId = row * FLOOR_COLS + col + 1;
+                RestaurantTable table = tableCache.get(tableId);
+                if (table == null) {
+                    floorGrid[row][col] = "[T" + tableId + ": N/A]";
+                } else if ("OCCUPIED".equals(table.getStatus())) {
+                    floorGrid[row][col] = "[T" + tableId + ": OCCUPIED]";
+                } else {
+                    floorGrid[row][col] = "[T" + tableId + ": FREE]";
+                }
+            }
+        }
+    }
+
+    /**
+     * Returns a defensive copy of the 2 x 3 physical dining floor grid.
+     *
+     * @return 2D String array of "[T1: FREE]" / "[T2: OCCUPIED]" cells
+     */
+    public String[][] getFloorGrid() {
+        refreshFloorGrid();
+        String[][] copy = new String[FLOOR_ROWS][FLOOR_COLS];
+        for (int r = 0; r < FLOOR_ROWS; r++) {
+            System.arraycopy(floorGrid[r], 0, copy[r], 0, FLOOR_COLS);
+        }
+        return copy;
+    }
+
+    /**
+     * Marks a table as AVAILABLE in the in-memory cache and updates the 2D floor grid
+     * immediately after an atomic bill checkout completes.
+     *
+     * @param tableId The table ID that was just freed
+     */
+    public void markTableAvailableInCache(int tableId) {
+        RestaurantTable table = tableCache.get(tableId);
+        if (table != null) {
+            table.setStatus("AVAILABLE");
+            table.setOccupiedSince(null);
+            tableCache.put(tableId, table);
+        }
+        refreshFloorGrid();
     }
 
     // ----------------------------------------------------------------
@@ -225,23 +337,36 @@ public class TableAndOrderService {
     }
 
     // ----------------------------------------------------------------
-    // MENU RETRIEVAL (sorted)
+    // MENU RETRIEVAL (Comparable, Comparator & Sets)
     // ----------------------------------------------------------------
 
     /**
+     * Returns the full menu in NATURAL ORDER (sorted by itemId via Comparable<MenuItem>).
+     * Calls Collections.sort(menu) without a Comparator to invoke MenuItem.compareTo().
+     *
+     * @return Natural-order list of MenuItems
+     */
+    public List<MenuItem> getMenuNaturalOrder() {
+        try {
+            List<MenuItem> menu = menuDAO.getAllMenuItems();
+            Collections.sort(menu);
+            return menu;
+        } catch (SQLException e) {
+            System.err.println("[TableAndOrderService] ERROR fetching menu: " + e.getMessage());
+            return new ArrayList<>();
+        }
+    }
+
+    /**
      * Returns the full menu sorted by PRICE (ascending, cheapest first).
+     * Uses Collections.sort with a Comparator.
      *
-     * Comparator.comparingDouble(MenuItem::getPrice):
-     *   Creates a comparator that compares MenuItems by their price.
-     *   This is equivalent to: (m1, m2) -> Double.compare(m1.getPrice(), m2.getPrice())
-     *
-     * @return Price-sorted list of all MenuItems
+     * @return Price-sorted (low-to-high) list of all MenuItems
      */
     public List<MenuItem> getMenuSortedByPrice() {
         try {
             List<MenuItem> menu = menuDAO.getAllMenuItems();
-            // Sort using a Comparator on the price field
-            menu.sort(Comparator.comparingDouble(MenuItem::getPrice));
+            Collections.sort(menu, Comparator.comparingDouble(MenuItem::getPrice));
             return menu;
         } catch (SQLException e) {
             System.err.println("[TableAndOrderService] ERROR fetching menu: " + e.getMessage());
@@ -250,24 +375,75 @@ public class TableAndOrderService {
     }
 
     /**
-     * Returns the full menu sorted by CATEGORY (alphabetical).
+     * Returns the full menu sorted by PRICE (descending, most expensive first).
      *
-     * Comparator.comparing(MenuItem::getCategory):
-     *   Creates a comparator that compares MenuItems by their category String.
-     *   String comparison is natural alphabetical order (A → Z).
+     * @return Price-sorted (high-to-low) list of all MenuItems
+     */
+    public List<MenuItem> getMenuSortedByPriceDescending() {
+        try {
+            List<MenuItem> menu = menuDAO.getAllMenuItems();
+            Collections.sort(menu, Comparator.comparingDouble(MenuItem::getPrice).reversed());
+            return menu;
+        } catch (SQLException e) {
+            System.err.println("[TableAndOrderService] ERROR fetching menu: " + e.getMessage());
+            return new ArrayList<>();
+        }
+    }
+
+    /**
+     * Returns the full menu sorted by CATEGORY (alphabetical), then item name.
      *
      * @return Category-sorted list of all MenuItems
      */
     public List<MenuItem> getMenuSortedByCategory() {
         try {
             List<MenuItem> menu = menuDAO.getAllMenuItems();
-            // Sort alphabetically by category name
-            menu.sort(Comparator.comparing(MenuItem::getCategory));
+            Collections.sort(menu,
+                    Comparator.comparing(MenuItem::getCategory, String.CASE_INSENSITIVE_ORDER)
+                              .thenComparing(MenuItem::getName, String.CASE_INSENSITIVE_ORDER));
             return menu;
         } catch (SQLException e) {
             System.err.println("[TableAndOrderService] ERROR fetching menu: " + e.getMessage());
             return new ArrayList<>();
         }
+    }
+
+    /**
+     * Returns unique menu categories sorted alphabetically using a TreeSet<String>.
+     *
+     * @return Sorted Set of unique category names
+     */
+    public Set<String> getUniqueSortedCategories() {
+        Set<String> categories = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        try {
+            for (MenuItem item : menuDAO.getAllMenuItems()) {
+                if (item.getCategory() != null && !item.getCategory().isBlank()) {
+                    categories.add(item.getCategory().trim());
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("[TableAndOrderService] ERROR loading categories: " + e.getMessage());
+        }
+        return categories;
+    }
+
+    /**
+     * Returns unique menu categories preserving insertion order using LinkedHashSet<String>.
+     *
+     * @return Insertion-ordered Set of unique category names
+     */
+    public Set<String> getUniqueCategoriesInOrder() {
+        Set<String> categories = new LinkedHashSet<>();
+        try {
+            for (MenuItem item : menuDAO.getAllMenuItems()) {
+                if (item.getCategory() != null && !item.getCategory().isBlank()) {
+                    categories.add(item.getCategory().trim());
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("[TableAndOrderService] ERROR loading categories: " + e.getMessage());
+        }
+        return categories;
     }
 
     // ----------------------------------------------------------------
@@ -322,11 +498,11 @@ public class TableAndOrderService {
             // We pass a connection here so the DAO can update the DB record
             tableDAO.updateTableStatusOccupied(tableId, com.pixelforge.restaurant.dao.DBConnection.getConnection());
 
-            // Step 4b: Update the in-memory cache to reflect the new status
-            // This keeps RAM in sync with what we just wrote to the DB.
+            // Step 4b: Update the in-memory cache and 2D floor grid
             table.setStatus("OCCUPIED");
             table.setOccupiedSince(java.time.LocalDateTime.now());
-            tableCache.put(tableId, table); // Re-put to make sure cache is updated
+            tableCache.put(tableId, table);
+            refreshFloorGrid();
 
             // Step 4c: Register the table with TableTimerMonitor (daemon background tracking)
             TableTimerMonitor.tableOccupied(tableId);
@@ -362,25 +538,39 @@ public class TableAndOrderService {
      * @param customerName The name of the customer to add to the waitlist
      */
     public void addToWaitingQueue(String customerName) {
-        waitingQueue.offer(customerName); // offer() is preferred over add() — won't throw on overflow
+        waitingQueue.offer(customerName); // offer() appends to tail of FIFO Deque
         System.out.println("[TableAndOrderService] Customer '" + customerName
             + "' added to waiting queue. Queue size: " + waitingQueue.size());
-        System.out.println("  Estimated position: #" + waitingQueue.size());
+        System.out.println("  Estimated position: #" + (vipWaitlist.size() + waitingQueue.size()));
     }
 
     /**
-     * Returns and removes the NEXT customer from the waiting queue (FIFO).
-     * Returns null if the queue is empty (no one is waiting).
+     * Adds a VIP guest to the PriorityQueue waitlist so they receive priority
+     * seating ahead of standard FIFO guests (1 = highest priority).
      *
-     * This should be called when a table becomes available, so the
-     * system can automatically seat the next waiting customer.
+     * @param customerName  VIP guest name
+     * @param priorityLevel Priority tier (1 = Platinum, 2 = Gold)
+     */
+    public void addToVipWaitingQueue(String customerName, int priorityLevel) {
+        int clampedPriority = Math.max(1, priorityLevel);
+        VipGuest vip = new VipGuest(customerName, clampedPriority, vipArrivalCounter++);
+        vipWaitlist.offer(vip);
+        System.out.println("[TableAndOrderService] " + vip + " added to VIP PriorityQueue.");
+    }
+
+    /**
+     * Returns and removes the NEXT customer from the waitlist:
+     * VIP guests in PriorityQueue are seated first, then standard FIFO Deque guests.
      *
-     * @return The name of the next waiting customer, or null if queue is empty
+     * @return The name of the next waiting customer, or null if both queues are empty
      */
     public String nextInQueue() {
-        // poll() removes and returns the HEAD, or returns null if queue is empty.
-        // This is safer than remove(), which throws NoSuchElementException on empty queue.
-        String nextCustomer = waitingQueue.poll();
+        String nextCustomer = null;
+        if (!vipWaitlist.isEmpty()) {
+            nextCustomer = vipWaitlist.poll().toString();
+        } else {
+            nextCustomer = waitingQueue.poll();
+        }
 
         if (nextCustomer != null) {
             System.out.println("[TableAndOrderService] Next in queue: " + nextCustomer);
@@ -392,32 +582,45 @@ public class TableAndOrderService {
     }
 
     /**
-     * Returns a snapshot of the current waiting queue as a List.
+     * Returns a snapshot of the combined waitlist (VIP PriorityQueue order first,
+     * followed by standard FIFO Deque order).
      *
-     * @return List of customer names in the queue
+     * @return Ordered List of waiting customer display names
      */
     public List<String> getWaitingQueue() {
-        return new ArrayList<>(waitingQueue);
+        List<String> combined = new ArrayList<>();
+        List<VipGuest> sortedVips = new ArrayList<>(vipWaitlist);
+        Collections.sort(sortedVips);
+        for (VipGuest vip : sortedVips) {
+            combined.add(vip.toString());
+        }
+        combined.addAll(waitingQueue);
+        return combined;
     }
 
     /**
-     * Inspects the next customer in the queue without removing them.
+     * Inspects the next customer to be seated (VIP priority first, else FIFO head)
+     * without removing them.
      *
-     * @return The next customer's name, or null if the queue is empty
+     * @return Display name of next customer, or null if empty
      */
     public String peekNextInQueue() {
+        if (!vipWaitlist.isEmpty()) {
+            return vipWaitlist.peek().toString();
+        }
         return waitingQueue.peek();
     }
 
     /**
-     * Assigns the next customer waiting in the queue to the specified table.
-     * Removes the customer from the queue only after successful assignment.
+     * Assigns the next customer waiting in the queue (VIP priority or FIFO)
+     * to the specified table. Removes from the queue only after successful assignment.
      *
      * @param tableId The ID of the table to assign
      * @throws TableNotAvailableException if the table is occupied or invalid
      */
     public void seatNextFromQueue(int tableId) throws TableNotAvailableException {
-        String customer = waitingQueue.peek();
+        boolean isVip = !vipWaitlist.isEmpty();
+        String customer = isVip ? vipWaitlist.peek().getName() : waitingQueue.peek();
         if (customer == null) {
             System.out.println("[TableAndOrderService] Queue is empty, no customer to seat.");
             return;
@@ -425,7 +628,11 @@ public class TableAndOrderService {
 
         boolean assigned = assignTable(tableId, customer);
         if (assigned) {
-            waitingQueue.poll(); // Remove from queue now that they are seated
+            if (isVip) {
+                vipWaitlist.poll();
+            } else {
+                waitingQueue.poll();
+            }
         }
     }
 
@@ -444,7 +651,10 @@ public class TableAndOrderService {
      * @throws InvalidQuantityException if qty <= 0
      */
     public void addItemToOrder(int tableId, int itemId, int qty)
-            throws ItemNotFoundException, InvalidQuantityException {
+            throws TableNotAvailableException, ItemNotFoundException, InvalidQuantityException {
+        if (!tableCache.isEmpty() && tableCache.get(tableId) == null) {
+            throw new TableNotAvailableException("Table #" + tableId + " does not exist.");
+        }
         if (qty <= 0) {
             throw new InvalidQuantityException("Quantity must be greater than zero. Received: " + qty);
         }
@@ -557,6 +767,8 @@ public class TableAndOrderService {
 
         // Add the item to the order (Order.addItem handles duplicate items gracefully)
         order.addItem(item);
+        // Notify the Producer-Consumer kitchen dispatcher daemon thread (non-blocking)
+        KitchenOrderDispatcher.dispatchOrder(tableId, item.getMenuItem().getName(), item.getQuantity());
         System.out.println("[TableAndOrderService] Added to Table #" + tableId + ": " + item);
     }
 
