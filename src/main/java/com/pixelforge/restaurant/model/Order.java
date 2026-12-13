@@ -31,6 +31,14 @@ import java.util.ListIterator;
  *   This forces callers to handle bad input explicitly.
  * ============================================================
  */
+
+/**
+ * Represents an active dine-in table order managing OrderItem entries with
+ * safe forward Iterator deletion to prevent ConcurrentModificationException
+ * and reverse ListIterator traversal for order verification.
+ *
+ * @author Piyush (2510991258)
+ */
 public class Order {
 
     private int tableId;                   // Which table placed this order
