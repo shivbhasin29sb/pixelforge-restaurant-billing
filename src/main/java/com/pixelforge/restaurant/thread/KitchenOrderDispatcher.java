@@ -40,6 +40,7 @@ import java.util.Queue;
  * wait/notifyAll signaling, and Thread.State lifecycle tracking.
  *
  * @author Bhavnoor Kaur (2510991295)
+ * * Synchronizes kitchen dispatch queues and monitors daemon thread states.
  */
 public class KitchenOrderDispatcher implements Runnable {
 
