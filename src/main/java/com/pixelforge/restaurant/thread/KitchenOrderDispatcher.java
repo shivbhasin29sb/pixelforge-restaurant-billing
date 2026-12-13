@@ -33,6 +33,14 @@ import java.util.Queue;
  *     the ticket without blocking the interactive CLI prompt.
  * =============================================================================
  */
+
+/**
+ * Daemon Producer-Consumer kitchen order dispatcher that processes incoming
+ * dining table tickets concurrently using synchronized monitor locks,
+ * wait/notifyAll signaling, and Thread.State lifecycle tracking.
+ *
+ * @author Bhavnoor Kaur (2510991295)
+ */
 public class KitchenOrderDispatcher implements Runnable {
 
     private static final Object QUEUE_LOCK = new Object();
