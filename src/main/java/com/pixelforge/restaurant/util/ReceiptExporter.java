@@ -151,6 +151,11 @@ public class ReceiptExporter {
         receiptContent.append("================================================\n");
         receiptContent.append(String.format("%-30s : ₹ %8.2f%n", "GRAND TOTAL", bill.getGrandTotal()));
         receiptContent.append("================================================\n");
+        receiptContent.append("\n--- UPI PAYMENT DETAILS ---\n");
+        receiptContent.append("Merchant VPA : spicecraft@upi\n");
+        receiptContent.append(String.format(java.util.Locale.US,
+                "UPI Deep-Link: upi://pay?pa=spicecraft@upi&pn=SpiceCraft&am=%.2f&cu=INR%n",
+                bill.getGrandTotal()));
         receiptContent.append("\n   Thank you for dining with us! Visit again!\n");
         receiptContent.append("          ~ PixelForge Restaurant ~\n");
 

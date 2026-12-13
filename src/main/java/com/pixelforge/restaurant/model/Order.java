@@ -7,6 +7,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.ListIterator;
 
 /**
  * ============================================================
@@ -199,6 +200,34 @@ public class Order {
                 // Each OrderItem's toString() gives us "  - name x qty = ₹total"
                 sb.append(item.toString()).append("\n");
             }
+        }
+
+        sb.append("  Subtotal: ₹").append(String.format("%.2f", getSubtotal()));
+        return sb.toString();
+    }
+
+    /**
+     * Formats ordered items in REVERSE chronological order using a bidirectional
+     * {@link ListIterator} positioned at {@code items.size()}.
+     *
+     * Demonstrates {@code ListIterator.hasPrevious()} and {@code previous()}
+     * (Syllabus Lectures 20–22) alongside forward {@code Iterator.remove()}.
+     *
+     * @return Reverse-ordered summary string of all items in this order
+     */
+    public String getReverseOrderSummary() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("=== Reverse Order Summary for Table #").append(tableId).append(" ===\n");
+
+        if (items.isEmpty()) {
+            sb.append("  (No items ordered yet)\n");
+            return sb.toString();
+        }
+
+        ListIterator<OrderItem> listIterator = items.listIterator(items.size());
+        while (listIterator.hasPrevious()) {
+            OrderItem item = listIterator.previous();
+            sb.append(item.toString()).append("\n");
         }
 
         sb.append("  Subtotal: ₹").append(String.format("%.2f", getSubtotal()));

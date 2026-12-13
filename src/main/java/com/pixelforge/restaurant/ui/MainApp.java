@@ -970,6 +970,10 @@ public class MainApp {
             }
             System.out.printf("  Bounded-Generic Sum (CacheStore.sumAmounts): ₹%.2f%n",
                     as.sumNumericTotals(grandTotals));
+            List<String> distinctDishes = as.getTopDistinctOrderedDishes(new ArrayList<>(billHistory.values()));
+            if (!distinctDishes.isEmpty()) {
+                System.out.println("  Top 3 Distinct Billed Dishes (Stream): " + String.join(", ", distinctDishes));
+            }
         }
 
         printSeparator();
@@ -1100,7 +1104,7 @@ public class MainApp {
      */
     private static void showThreadAndKitchenStatus() {
         printSeparator();
-        System.out.println("         Background Thread & Kitchen Queue Status");
+        System.out.println("  === KOT (KITCHEN ORDER TICKET) PRIORITY DISPLAY ===");
         printSeparator();
         System.out.println("  " + TableTimerMonitor.getMonitorStatus());
         System.out.println("  " + KitchenOrderDispatcher.getDispatcherSummary());

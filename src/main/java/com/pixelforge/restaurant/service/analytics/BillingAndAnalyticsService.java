@@ -7,9 +7,11 @@ import com.pixelforge.restaurant.dao.BillDAO;
 import com.pixelforge.restaurant.util.CacheStore;
 
 import java.sql.SQLException;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
@@ -242,6 +244,52 @@ public class BillingAndAnalyticsService {
      */
     public <N extends Number> double sumNumericTotals(List<N> billAmounts) {
         return CacheStore.sumAmounts(billAmounts);
+    }
+
+    /**
+     * Extracts up to 3 distinct dish names from persisted bill records using
+     * Java 8 Stream intermediate operations ({@code map}, {@code filter},
+     * {@code flatMap}, {@code distinct}, {@code sorted}, {@code limit(3)})
+     * and method references ({@code ::}).
+     *
+     * @param bills List of Bill records to analyze
+     * @return Up to 3 distinct sorted dish names found across the bills
+     */
+    public List<String> getTopDistinctOrderedDishes(List<Bill> bills) {
+        if (bills == null || bills.isEmpty()) {
+            return List.of();
+        }
+
+        return bills.stream()
+                .map(Bill::getBillDetails)
+                .filter(Objects::nonNull)
+                .flatMap(details -> Arrays.stream(details.split("\\R")))
+                .map(String::trim)
+                .filter(line -> !line.isEmpty()
+                        && !line.startsWith("ItemID")
+                        && !line.startsWith("---"))
+                .map(this::extractDishLabel)
+                .filter(name -> !name.isEmpty())
+                .distinct()
+                .sorted(String::compareToIgnoreCase)
+                .limit(3)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Parses a formatted bill line (either tabular "1  Paneer Tikka  2  560.00"
+     * or bullet "- Paneer Tikka x 2 = ₹440.0") to recover the dish name.
+     */
+    private String extractDishLabel(String line) {
+        if (line.startsWith("-")) {
+            String trimmed = line.substring(1).trim();
+            int qtyMarker = trimmed.indexOf(" x ");
+            return (qtyMarker > 0) ? trimmed.substring(0, qtyMarker).trim() : trimmed;
+        }
+        // Tabular lines start with integer itemId followed by whitespace and name columns
+        String withoutLeadingId = line.replaceFirst("^\\d+\\s+", "");
+        // Strip trailing "<qty> <amount>" columns separated by two or more spaces or numeric tokens
+        return withoutLeadingId.replaceFirst("\\s+\\d+\\s+[\\d.]+$", "").trim();
     }
 
     /**
