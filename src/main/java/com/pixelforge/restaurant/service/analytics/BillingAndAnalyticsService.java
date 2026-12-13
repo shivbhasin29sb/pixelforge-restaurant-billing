@@ -44,6 +44,7 @@ import java.time.format.DateTimeFormatter;
  * groupingBy, partitioningBy, summarizingDouble, distinct, and limit pipelines.
  *
  * @author Gurnaaz Kaur (2510991293)
+ * * Computes 5% GST invoice totals and Stream-based daily revenue analytics.
  */
 public class BillingAndAnalyticsService {
 
