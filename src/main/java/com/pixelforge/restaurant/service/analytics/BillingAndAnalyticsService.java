@@ -37,6 +37,14 @@ import java.time.format.DateTimeFormatter;
  *  ✔ DateTimeFormatter      — format LocalDateTime into human-readable strings
  * =============================================================================
  */
+
+/**
+ * Handles 5% GST billing calculations, atomic checkout coordination,
+ * TreeMap bill history, and Java 8 Stream API sales analytics including
+ * groupingBy, partitioningBy, summarizingDouble, distinct, and limit pipelines.
+ *
+ * @author Gurnaaz Kaur (2510991293)
+ */
 public class BillingAndAnalyticsService {
 
     // -------------------------------------------------------------------------
